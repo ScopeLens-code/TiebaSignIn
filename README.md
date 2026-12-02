@@ -21,7 +21,7 @@
 ## 1.fork本项目
 ### 必须检查的仓库设置
 
-1. 确保 `Settings -> Actions -> General` 中 Actions 处于启用状态。`tieba.yml` 中的 `workflow-keepalive` job 已配置 `actions: write` 权限，无需授予仓库 `Read and write permissions`。
+1. 确保 `Settings -> Actions -> General` 中 Actions 处于启用状态。`tieba.yml` 已声明 `permissions: contents: write`，回写签到状态时用自带的 `GITHUB_TOKEN` 推送，通常无需额外授予仓库 `Read and write permissions`（若状态提交仍报权限错误，再把它设为 `Read and write permissions`）。
 
 2. 确保仓库没有被 Archived（Settings -> General -> Danger Zone: Archive repository）。
 
@@ -68,9 +68,43 @@ WECHAT_WEBHOOK_KEY | 企业微信群机器人 Webhook 地址里 key= 后面那�
 
 ![](./assets/运行结果.gif)
 
+## 7.准点触发（可选，但强烈建议）
+
+GitHub 自带的 `schedule` 只是"尽量按时"：高峰期经常迟到几小时到十几小时（社区实测普遍 4~14 小时），甚至整天不跑，改 cron 的表达式没有任何用。签到本身不挑时间，但如果希望**每天固定 06:30** 出结果，需要一个外部定时器来触发本工作流。
+
+### 7.1 创建 GitHub Token
+
+`Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens` 新建一个：
+
+- Repository access：Only select repositories，只勾选本仓库
+- Permissions：只把 `Actions` 设为 **Read and write**，其余全部留空
+- Expiration：90 天（到期需要换新的）
+
+这个 token 只放在定时器的请求头里，不要写进仓库、也不要存成仓库 Secret。
+
+### 7.2 在 cron-job.org 建任务
+
+| 项 | 值 |
+|---|---|
+| URL | `https://api.github.com/repos/<你的用户名>/TiebaSignIn/actions/workflows/tieba.yml/dispatches` |
+| 执行时间 | 时区选 `Asia/Shanghai`，每天 `06:30` |
+| 请求方法 | `POST` |
+| Headers | `Authorization: Bearer <你的 token>`、`Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28`、`Content-Type: application/json` |
+| Request body | `{"ref":"master"}` |
+
+返回 `204` 表示已受理（只代表任务已排队，签到结果仍看 Actions 日志）。记得在 cron-job.org 里开启**执行失败通知**，这是 token 过期后唯一的提醒，否则你会以为它还准点。
+
+### 7.3 为什么不会重复签到/重复推送
+
+`state/last_run.json` 记录当天是否已签到成功。外部触发和 GitHub 兜底 cron 谁先跑谁算数，后到的那次会在日志里输出"跳过本次签到"然后直接结束（不签到、不推送）。同一天最多尝试 2 次，避免失败时反复推送。
+
+需要强制重跑：Actions 页面手动 `Run workflow`，勾选 `force`；本地调试用 `python run.py --force`（或 `--no-state` 完全不做去重）。
+
+> `state/last_run.json` 每次更新都会产生一次提交，属正常现象——它同时也是仓库保持活跃（定时任务不会因 60 天无提交被停用）的方式，所以不再需要额外的保活动作。
+
 ## 成功了
 
-每天早上6:30将会自动进行签到。如果配置了 WECHAT_WEBHOOK_KEY，签到结果会推送到对应的企业微信群。tieba.yml 中的 workflow-keepalive job 会自动保持该定时工作流处于启用状态。
+默认每天 06:30（北京时间）自动签到：准点由 cron-job.org 触发，GitHub 自己的 cron 作为兜底（即使迟到也不会重复签到）。如果配置了 WECHAT_WEBHOOK_KEY，签到结果会推送到对应的企业微信群。
 
 ## 2026-9-11
 

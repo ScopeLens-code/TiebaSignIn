@@ -1,13 +1,29 @@
 name: Daily Tieba Sign-In
 
 on:
+  # 准点触发：由外部定时器（cron-job.org 等）调用本事件完成，配置见 README「准点触发」
   workflow_dispatch:
+    inputs:
+      force:
+        description: 忽略"今日已签到"记录，强制再跑一次
+        type: boolean
+        default: false
   schedule:
+    # 兜底：GitHub 自己的定时器不保证准点（高峰期常迟到数小时），准点交给外部触发
     - cron: '30 22 * * *'  # UTC 22:30 = 北京时间次日 06:30
+
+permissions:
+  contents: write  # 回写 state/last_run.json 需要
+
+# 外部触发与兜底 cron 可能同时到达，串行执行，避免并发导致重复签到
+concurrency:
+  group: tieba-signin
+  cancel-in-progress: false
 
 jobs:
   signin:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -25,13 +41,30 @@ jobs:
         env:
           BDUSS: ${{ secrets.BDUSS }}
           WECHAT_WEBHOOK_KEY: ${{ secrets.WECHAT_WEBHOOK_KEY }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
         run: python run.py
 
-  workflow-keepalive:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - uses: liskin/gh-workflow-keepalive@v1
-
+      # 无论签到成功与否都要落盘：记录"今天已尝试"，防止同一天反复重试/重复推送
+      - name: Persist sign-in state
+        if: always()
+        run: |
+          set -e
+          if [ -z "$(git status --porcelain state/last_run.json)" ]; then
+            echo "状态无变化，跳过提交"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/last_run.json
+          git commit -m "chore(state): 更新签到状态"
+          for i in 1 2 3; do
+            if git push; then
+              echo "状态已提交"
+              exit 0
+            fi
+            echo "第 $i 次推送失败，拉取远端后重试..."
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+            sleep 5
+          done
+          echo "状态提交失败" >&2
+          exit 1

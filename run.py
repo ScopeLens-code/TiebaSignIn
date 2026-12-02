@@ -3,6 +3,11 @@
 用法:
     python run.py                          # 自动读取环境变量 BDUSS
     python run.py --bduss "your_bduss"     # 命令行传入 BDUSS
+    python run.py --force                  # 忽略"今日已签到"记录，强制再跑一次
+    python run.py --no-state               # 本地调试：不读写 state/last_run.json
+
+去重规则见 state.py：同一天已经签到成功（或已尝试 2 次）时，本次运行直接跳过，
+不会重复签到，也不会重复推送企业微信消息。
 """
 import argparse
 import logging
@@ -13,6 +18,7 @@ from datetime import datetime, timezone, timedelta
 
 from tieba_client import TiebaClient
 import wechat_notify
+import state
 
 BJ_TZ = timezone(timedelta(hours=8))
 logging.Formatter.converter = staticmethod(
@@ -26,14 +32,22 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def parse_args() -> str:
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="百度贴吧自动签到")
     parser.add_argument("--bduss", default=None, help="贴吧 BDUSS Cookie 值（优先级高于环境变量）")
+    parser.add_argument("--force", action="store_true", help="忽略当日去重记录，强制签到")
+    parser.add_argument(
+        "--no-state",
+        action="store_true",
+        help="不读写 state/last_run.json（本地调试用，永远不会跳过）",
+    )
     args = parser.parse_args()
+
     bduss = args.bduss or os.environ.get("BDUSS", "")
     if not bduss:
         parser.error("请通过 --bduss 参数或 BDUSS 环境变量提供 BDUSS")
-    return bduss
+    args.bduss = bduss
+    return args
 
 
 def sign_round(
@@ -91,8 +105,8 @@ def build_wechat_content(total: int, stats: dict) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    bduss = parse_args()
+def sign_in(bduss: str) -> dict:
+    """执行完整签到流程，返回 {"status", "total", "success", "error"}。"""
     client = TiebaClient(bduss)
 
     # 1. 获取 tbs
@@ -108,7 +122,7 @@ def main() -> None:
     if not forums:
         logger.warning("未获取到关注的贴吧，签到结束")
         wechat_notify.send_markdown("# 贴吧签到结果\n> 未获取到关注的贴吧，签到结束")
-        return
+        return {"status": "error", "total": 0, "success": 0, "error": 0}
 
     total = len(forums)
     stats = {"success": 0, "exist": 0, "shield": 0, "error": 0}
@@ -153,14 +167,54 @@ def main() -> None:
 
     wechat_notify.send_markdown(build_wechat_content(total, stats))
 
+    return {
+        "status": "ok" if stats["error"] == 0 else "partial",
+        "total": total,
+        "success": stats["success"],
+        "error": stats["error"],
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    trigger = os.environ.get("GITHUB_EVENT_NAME", "local")
+    force = args.force or os.environ.get("FORCE", "").strip().lower() in {"1", "true", "yes"}
+    use_state = not args.no_state
+
+    result = {"status": "error", "total": 0, "success": 0, "error": 0}
+
+    try:
+        # 0. 去重闸门：外部触发和兜底 cron 谁先跑谁算数
+        if use_state and not force:
+            previous = state.load()
+            skip, reason = state.should_skip(previous)
+            if skip:
+                logger.info(f"跳过本次签到：{reason}")
+                logger.info("如需强制签到，请手动 Run workflow 并勾选 force，或使用 python run.py --force")
+                result["status"] = "skipped"
+                return 0
+
+        result.update(sign_in(args.bduss))
+        return 0
+    finally:
+        # 无论成功、失败还是异常，都记录本次尝试，避免同一天反复重试
+        if use_state and result["status"] != "skipped":
+            new_state = state.build(state.load(), trigger=trigger, **result)
+            state.save(new_state)
+            logger.info(
+                f"已更新签到状态：{new_state['last_status']}"
+                f"（今日第 {new_state['attempts_today']} 次，触发方式 {trigger}）"
+            )
+
 
 if __name__ == "__main__":
     try:
-        main()
-    except SystemExit:
-        wechat_notify.send_markdown(
-            f"# 贴吧签到结果\n> {datetime.now(BJ_TZ)} 签到异常中断，请查看 Actions 运行日志"
-        )
+        code = main()
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            wechat_notify.send_markdown(
+                f"# 贴吧签到结果\n> {datetime.now(BJ_TZ)} 签到异常中断，请查看 Actions 运行日志"
+            )
         raise
     except Exception as e:
         logger.exception("签到过程发生未预期异常")
@@ -168,3 +222,5 @@ if __name__ == "__main__":
             f"# 贴吧签到结果\n> {datetime.now(BJ_TZ)} 签到异常：{e}"
         )
         raise
+    else:
+        raise SystemExit(code)
