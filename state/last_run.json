@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "attempt_date": "2026-12-03",
+  "attempt_date": "2026-12-04",
   "attempts_today": 1,
-  "last_attempt_at": "2026-12-03T01:43:06+08:00",
+  "last_attempt_at": "2026-12-04T05:42:12+08:00",
   "last_status": "ok",
   "last_total": 63,
   "last_success": 61,
   "last_error": 0,
   "last_trigger": "schedule",
-  "last_success_date": "2026-12-03",
-  "last_success_at": "2026-12-03T01:43:06+08:00"
+  "last_success_date": "2026-12-04",
+  "last_success_at": "2026-12-04T05:42:12+08:00"
 }
