@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "attempt_date": "2026-12-22",
+  "attempt_date": "2026-12-23",
   "attempts_today": 1,
-  "last_attempt_at": "2026-12-22T06:34:37+08:00",
+  "last_attempt_at": "2026-12-23T06:34:29+08:00",
   "last_status": "ok",
   "last_total": 63,
   "last_success": 61,
   "last_error": 0,
   "last_trigger": "workflow_dispatch",
-  "last_success_date": "2026-12-22",
-  "last_success_at": "2026-12-22T06:34:37+08:00"
+  "last_success_date": "2026-12-23",
+  "last_success_at": "2026-12-23T06:34:29+08:00"
 }
